@@ -607,31 +607,60 @@ public class ScarletVRChat implements Closeable
     {
         return this.getGroup(groupId, includeRoles, Long.MAX_VALUE);
     }
-    public Group getGroup(String groupId, Boolean includeRoles, long minEpoch)
+   public Group getGroup(String groupId, Boolean includeRoles, long minEpoch)
+{
+    Group group = this.cachedGroups.get(groupId, minEpoch);
+    if (group != null)
+        return group;
+    if (this.cachedGroups.is404(groupId))
+        return null;
+    GroupsApi groups = new GroupsApi(this.client);
+    try
     {
-        Group group = this.cachedGroups.get(groupId, minEpoch);
-        if (group != null)
-            return group;
-        if (this.cachedGroups.is404(groupId))
-            return null;
-        GroupsApi groups = new GroupsApi(this.client);
-        try
-        {
+        try {
             group = groups.getGroup(groupId, includeRoles);
-            this.cachedGroups.put(groupId, group);
-            return group;
+        } catch (com.google.gson.JsonSyntaxException ex) {
+            // VRChat API sometimes returns an array instead of an object
+            LOG.warn("VRChat API returned array instead of object for groupId: " + groupId + ", attempting to recover...");
+            okhttp3.Call localVarCall = this.client.buildCall(
+                null,
+                "/groups/" + groupId + (includeRoles != null ? "?includeRoles=" + includeRoles : ""),
+                "GET",
+                new ArrayList<>(),
+                new ArrayList<>(),
+                null,
+                Map.of("Accept", "application/json"),
+                new HashMap<>(),
+                new HashMap<>(),
+                new String[]{"authCookie"},
+                null
+            );
+            ApiResponse<com.google.gson.JsonElement> resp = this.client.execute(localVarCall, com.google.gson.JsonElement.class);
+            com.google.gson.JsonElement json = resp.getData();
+            if (json.isJsonArray() && json.getAsJsonArray().size() > 0) {
+                group = JSON.getGson().fromJson(json.getAsJsonArray().get(0), Group.class);
+            } else if (json.isJsonObject()) {
+                group = JSON.getGson().fromJson(json, Group.class);
+            } else {
+                LOG.error("Unexpected JSON type while fetching group: " + json);
+                group = null;
+            }
         }
-        catch (ApiException apiex)
-        {
-            this.scarlet.checkVrcRefresh(apiex);
-            if (apiex.getMessage().contains("HTTP response code: 404"))
-                this.cachedGroups.add404(groupId);
-            else
-                LOG.error("Error during get group: "+apiex.getMessage());
-            return null;
-        }
-    }
 
+        if (group != null)
+            this.cachedGroups.put(groupId, group);
+        return group;
+    }
+    catch (ApiException apiex)
+    {
+        this.scarlet.checkVrcRefresh(apiex);
+        if (apiex.getMessage().contains("HTTP response code: 404"))
+            this.cachedGroups.add404(groupId);
+        else
+            LOG.error("Error during get group: "+apiex.getMessage());
+        return null;
+    }
+}
     public List<GroupInstance> getGroupInstances(String groupId)
     {
         if (this.cachedGroups.is404(groupId))

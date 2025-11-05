@@ -2,20 +2,24 @@ package net.sybyline.scarlet;
 
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
-import java.io.Console;
 import java.io.File;
 import java.io.Reader;
 import java.io.Writer;
 import java.lang.reflect.Type;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Scanner;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.prefs.Preferences;
+import java.io.Console;
+import java.io.IOException;
 
 import javax.swing.JOptionPane;
 import javax.swing.JPasswordField;
@@ -25,8 +29,10 @@ import javax.swing.JTextField;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 
 import net.sybyline.scarlet.util.MiscUtils;
@@ -292,6 +298,21 @@ public class ScarletSettings
         catch (Exception ex)
         {
             LOG.error("Exception saving settings", ex);
+        }
+    }
+
+    /*  NEW METHOD  */
+    public synchronized void stripAndSave(Set<String> keysToRemove) throws IOException
+    {
+        JsonObject root = getJson();          // current in-memory map
+        boolean changed = false;
+        for (String k : keysToRemove)
+            if (root.remove(k) != null) changed = true;
+
+        if (changed)
+        {
+            saveJson();                       // flush the cleaned map
+            json = root;                      // keep memory in sync
         }
     }
 
