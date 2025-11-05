@@ -17,6 +17,7 @@ import java.util.function.Predicate;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPopupMenu;
 import javax.swing.JTextField;
@@ -63,6 +64,7 @@ public interface Settings
         public StringField stringField(String dataName, String displayName, String defaultValue, Predicate<String> validator);
         public BoolCheckBox boolCheckBox(String dataName, String displayName, boolean defaultValue);
         public RunnableButton runnableButton(String dataName, String displayName, JsonElement defaultValue, String buttonText, Runnable buttonPressed);
+        public ComboBox comboBox(String dataName, String displayName, List<String> choices, String defaultChoice);
     }
     public interface Value<V extends Value<V, T>, T> extends Setting
     {
@@ -82,7 +84,9 @@ public interface Settings
     public interface RunnableButton extends Value<RunnableButton, JsonElement>
     {
     }
-
+    public interface ComboBox extends Value<ComboBox, String>
+    {
+    }
 }
 
 class SettingsGUI implements Settings
@@ -235,7 +239,6 @@ class SettingsGUI implements Settings
                     setting.loadValue(value.get(dataName));
                 }
             }
-            
         }
         @Override
         public JsonElement storeValue()
@@ -247,7 +250,6 @@ class SettingsGUI implements Settings
             }
             if (this.collapsablePanel != null)
                 this.expanded = this.collapsablePanel.isExpanded();
-            
             return value;
         }
         @Override
@@ -275,6 +277,11 @@ class SettingsGUI implements Settings
         public RunnableButton runnableButton(String dataName, String displayName, JsonElement defaultValue, String buttonText, Runnable buttonPressed)
         {
             return this.checkAdd(new RunnableButtonGUI(this, dataName, displayName, defaultValue, buttonText, buttonPressed));
+        }
+        @Override
+        public ComboBox comboBox(String dataName, String displayName, List<String> choices, String defaultChoice)
+        {
+            return this.checkAdd(new ComboBoxGUI(this, dataName, displayName, choices, defaultChoice));
         }
         boolean expanded = false;
         UICollapsablePanel collapsablePanel = null;
@@ -317,7 +324,7 @@ class SettingsGUI implements Settings
                     gbc_body.gridwidth = 1;
                     gbc_body.anchor = GridBagConstraints.EAST;
                     this.collapsablePanel.getContentBody().add(new JLabel(setting.displayName()), gbc_body);
-                    
+
                     gbc_body.gridx = 1;
                     gbc_body.anchor = GridBagConstraints.WEST;
                     this.collapsablePanel.getContentBody().add(setting.createGUI(), gbc_body);
@@ -449,7 +456,7 @@ class SettingsGUI implements Settings
         void updateGUI(Boolean oldValue, Boolean newValue)
         {
             if (this.checkBox != null)
-                this.checkBox.setEnabled(newValue);
+                this.checkBox.setSelected(newValue);
         }
         @Override
         public Component createGUI()
@@ -505,6 +512,44 @@ class SettingsGUI implements Settings
                 }
             });
             return this.button;
+        }
+    }
+
+    /*  NEW: Combo-box implementation  */
+    class ComboBoxGUI extends ValueGUI<ComboBox, String> implements ComboBox
+    {
+        private final List<String> choices;
+        private JComboBox<String> combo;
+
+        ComboBoxGUI(CategoryGUI parent, String dataName, String displayName, List<String> choices, String defaultChoice)
+        {
+            super(parent, dataName, displayName, defaultChoice);
+            this.choices = choices;
+        }
+
+        @Override
+        public void loadValue(JsonElement savedValue)
+        {
+            if (savedValue != null && savedValue.isJsonPrimitive() && savedValue.getAsJsonPrimitive().isString())
+                setImpl(savedValue.getAsString(), true);
+        }
+        @Override
+        public JsonElement storeValue()
+        {
+            return new JsonPrimitive(get());
+        }
+        @Override
+        void updateGUI(String oldValue, String newValue)
+        {
+            if (combo != null) combo.setSelectedItem(newValue);
+        }
+        @Override
+        public Component createGUI()
+        {
+            combo = new JComboBox<>(choices.toArray(new String[0]));
+            combo.setSelectedItem(get());
+            combo.addActionListener(e -> setImpl((String) combo.getSelectedItem(), false));
+            return combo;
         }
     }
 

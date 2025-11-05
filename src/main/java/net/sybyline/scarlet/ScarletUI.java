@@ -1343,7 +1343,7 @@ public class ScarletUI implements AutoCloseable
         }
         boolean testValid(String value)
         {
-            boolean ret = this.validator.test(value);
+            boolean ret = this.validator == null || this.validator.test(value);
             this.render.setBackground(ret ? this.background : MiscUtils.lerp(this.background, Color.PINK, 0.5F));
             return ret;
         }

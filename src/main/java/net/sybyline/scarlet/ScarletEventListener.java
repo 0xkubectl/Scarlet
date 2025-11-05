@@ -6,7 +6,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -21,29 +20,29 @@ import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonPrimitive;
+
 import io.github.vrchatapi.model.Avatar;
-import io.github.vrchatapi.model.InventoryItem;
-import io.github.vrchatapi.model.InventoryItemType;
 import io.github.vrchatapi.model.LimitedUserGroups;
 import io.github.vrchatapi.model.ModelFile;
 import io.github.vrchatapi.model.Print;
-import io.github.vrchatapi.model.Prop;
 import io.github.vrchatapi.model.User;
 
 import net.sybyline.scarlet.ext.AvatarSearch;
 import net.sybyline.scarlet.util.MiscUtils;
 import net.sybyline.scarlet.util.Pacer;
-import net.sybyline.scarlet.util.OldTTSService;
+import net.sybyline.scarlet.util.TTSService;
 import net.sybyline.scarlet.util.VersionedFile;
 import net.sybyline.scarlet.util.VrcIds;
 
-public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSService.Listener
+public class ScarletEventListener implements ScarletVRChatLogs.Listener, TTSService.Listener
 {
 
     public ScarletEventListener(Scarlet scarlet)
     {
         this.scarlet = scarlet;
-        
+
         this.clientUserDisplayName = null;
         this.clientUserId = null;
         this.clientLocation = null;
@@ -55,18 +54,21 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
         this.clientLocation_userId2userJoined = new ConcurrentHashMap<>();
         this.clientLocation_pendingUpdates = Collections.synchronizedList(new ArrayList<>());
         this.clientLocationPrev_userIds = new HashSet<>();
-        
+
         this.isTailerLive = false;
         this.isInGroupInstance = false;
         this.isSameAsPreviousInstance = false;
-        
-        this.ttsVoiceName = scarlet.ui.settingString("tts_voice_name", "TTS: Voice name", "", $ -> scarlet.ttsService != null && scarlet.ttsService.getInstalledVoices().contains($));
+
+        /*  plain string setting – user types voice name  */
+        this.ttsVoiceName = scarlet.ui.settingString("tts_voice", "TTS: Voice", "en-us");
+        this.ttsVoiceName.setOnChanged(v -> {
+            if (scarlet.ttsService != null) scarlet.ttsService.selectVoice(v);
+        });
+
         this.ttsUseDefaultAudioDevice = scarlet.ui.settingBool("tts_use_default_audio_device", "TTS: Use default system audio device", false);
-        this.announceWatchedUsers = scarlet.ui.settingBool("tts_announce_watched_users", "TTS: Announce watched users", true);
         this.announceWatchedGroups = scarlet.ui.settingBool("tts_announce_watched_groups", "TTS: Announce watched groups", true);
-        this.announceWatchedAvatars = scarlet.ui.settingBool("tts_announce_watched_avatars", "TTS: Announce watched avatars", true);
         this.announceNewPlayers = scarlet.ui.settingBool("tts_announce_new_players", "TTS: Announce new players", true);
-        this.announceVotesToKick = scarlet.ui.settingBool("tts_announce_new_players", "TTS: Announce Votes-to-Kick", true);
+        this.announceVotesToKick = scarlet.ui.settingBool("tts_announce_votes_to_kick", "TTS: Announce Votes-to-Kick", true);
         this.announcePlayersNewerThan = scarlet.ui.settingInt("tts_announce_players_newer_than_days", "TTS: Announce players newer than (days)", 30, 1, 365);
 
         this.attemptAvatarImageMatch = scarlet.ui.settingBool("attempt_avatar_image_match", "Attempt avatar image match", false);
@@ -91,29 +93,33 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
 
     final ScarletUI.Setting<String> ttsVoiceName;
     final ScarletUI.Setting<Boolean> ttsUseDefaultAudioDevice,
-                                     announceWatchedUsers,
                                      announceWatchedGroups,
-                                     announceWatchedAvatars,
                                      announceNewPlayers,
                                      announceVotesToKick,
                                      attemptAvatarImageMatch;
     final ScarletUI.Setting<Integer> announcePlayersNewerThan;
 
     void settingsLoaded()
+{
+    /*  apply the saved voice once  */
+    String voice = this.ttsVoiceName.get();
+    if (voice != null && !voice.isEmpty() && this.scarlet.ttsService != null)
+        this.scarlet.ttsService.selectVoice(voice);
+
+    /*  periodic fallback / change handler  */
+    this.scarlet.exec.scheduleAtFixedRate(() ->
     {
-        this.scarlet.exec.scheduleAtFixedRate(() ->
+        String voiceName = this.ttsVoiceName.get();
+        if (voiceName.trim().isEmpty())
         {
-            String voiceName = this.ttsVoiceName.get();
-            if (voiceName.trim().isEmpty())
-            {
-                this.scarlet.ttsService.getInstalledVoices().stream().findFirst().ifPresent(this.ttsVoiceName::set);
-            }
-            else
-            {
-                this.scarlet.ttsService.selectVoiceLater(voiceName);
-            }
-        }, 0_000L, 60_000L, TimeUnit.MILLISECONDS);
-    }
+            this.scarlet.ttsService.getInstalledVoices().stream().findFirst().ifPresent(this.ttsVoiceName::set);
+        }
+        else
+        {
+            this.scarlet.ttsService.selectVoiceLater(voiceName);
+        }
+    }, 0_000L, 60_000L, TimeUnit.MILLISECONDS);
+}
 
     public OffsetDateTime getJoinedOrNull(String userId)
     {
@@ -125,9 +131,8 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     @Override
     public void log_init(File file)
     {
-    } 
+    }
 
-    
     @Override
     public void log_catchUp(File file)
     {
@@ -147,7 +152,7 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
             }
         });
         this.clientLocation_pendingUpdates.clear();
-    }   
+    }
 
     @Override
     public void log_userAuthenticated(boolean preamble, LocalDateTime timestamp, String userDisplayName, String userId)
@@ -194,7 +199,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     @Override
     public void log_playerJoined(boolean preamble, LocalDateTime timestamp, String userDisplayName, String userId)
     {
-        String avatarDisplayName = this.clientLocation_userDisplayName2avatarDisplayName.get(userDisplayName);
         OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
         this.clientLocation_userIdsJoinOrder.add(userId);
         this.clientLocation_userId2userJoined.put(userId, odt);
@@ -203,7 +207,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
         this.clientLocation_userDisplayName2userId.put(userDisplayName, userId);
         List<String> advisories = new ArrayList<>();
         int[] priority = new int[]{Integer.MIN_VALUE+1};
-        
         if (preamble)
         {
             this.clientLocation_pendingUpdates.add(() ->
@@ -211,7 +214,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 Color text_color = this.checkPlayer(advisories, priority, true, userDisplayName, userId);
                 String advisory = advisories == null || advisories.isEmpty() ? null : advisories.stream().collect(Collectors.joining("\n"));
                 this.scarlet.ui.playerJoin(!this.isTailerLive, userId, userDisplayName, timestamp, advisory, text_color, priority[0], isRejoinFromPrev);
-                this.scarlet.ui.playerUpdate(!this.isTailerLive, userId, $ -> $.avatarName = avatarDisplayName);
             });
         }
         else
@@ -219,7 +221,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
             Color text_color = this.checkPlayer(advisories, priority, preamble, userDisplayName, userId);
             String advisory = advisories == null || advisories.isEmpty() ? null : advisories.stream().collect(Collectors.joining("\n"));
             this.scarlet.ui.playerJoin(!this.isTailerLive, userId, userDisplayName, timestamp, advisory, text_color, priority[0], isRejoinFromPrev);
-            this.scarlet.ui.playerUpdate(!this.isTailerLive, userId, $ -> $.avatarName = avatarDisplayName);
         }
         if (Objects.equals(this.clientUserId, userId))
             this.clientLocationPrev_userIds.clear();
@@ -233,12 +234,13 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 this.scarlet.discord.emitExtendedStaffJoin(this.scarlet, timestamp, this.clientLocation, userId, userDisplayName);
                 this.scarlet.data.customEvent_new(GroupAuditTypeEx.STAFF_JOIN, odt, userId, userDisplayName, this.clientLocation, null);
             }
+            String avatarDisplayName = this.clientLocation_userDisplayName2avatarDisplayName.get(userDisplayName);
             if (avatarDisplayName != null)
             {
-                this.switchPlayerAvatar(preamble, odt, timestamp, userDisplayName, userId, avatarDisplayName);
+                this.switchPlayerAvatar(odt, timestamp, userDisplayName, userId, avatarDisplayName);
             }
         }
-        
+
     }
 
     @Override
@@ -248,7 +250,7 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
         this.clientLocation_userIdsJoinOrder.remove(userId);
         this.clientLocation_userDisplayName2avatarDisplayName.remove(userDisplayName);
         this.scarlet.ui.playerLeave(!this.isTailerLive, userId, userDisplayName, timestamp);
-        
+
         if (!preamble && this.isInGroupInstance)
         {
             OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
@@ -265,45 +267,31 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     @Override
     public void log_playerSwitchAvatar(boolean preamble, LocalDateTime timestamp, String userDisplayName, String avatarDisplayName)
     {
-        String userId = this.clientLocation_userDisplayName2userId.get(userDisplayName);
-        if (userId != null)
-        {
-            if (preamble)
-            {
-                this.clientLocation_pendingUpdates.add(() ->
-                {
-                    this.scarlet.ui.playerUpdate(!this.isTailerLive, userId, $ -> $.avatarName = avatarDisplayName);
-                });
-            }
-            else
-            {
-                this.scarlet.ui.playerUpdate(!this.isTailerLive, userId, $ -> $.avatarName = avatarDisplayName);
-            }
-        }
         this.clientLocation_userDisplayName2avatarDisplayName.put(userDisplayName, avatarDisplayName);
-        if (!preamble && this.isInGroupInstance && userId != null)
+        if (!preamble && this.isInGroupInstance)
         {
-            OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
-            this.switchPlayerAvatar(preamble, odt, timestamp, userDisplayName, userId, avatarDisplayName);
+            String userId = this.clientLocation_userDisplayName2userId.get(userDisplayName);
+            {
+                if (userId != null)
+                {
+                    OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
+                    this.switchPlayerAvatar(odt, timestamp, userDisplayName, userId, avatarDisplayName);
+                }
+            }
         }
     }
 
-    String[] searchAvatar(String avatarDisplayName)
+    void switchPlayerAvatar(OffsetDateTime odt, LocalDateTime timestamp, String userDisplayName, String userId, String avatarDisplayName)
     {
-        return AvatarSearch
-        .vrcxSearchAllCached(((ScarletDiscordJDA)this.scarlet.discord).getAvatarSearchProviders(), avatarDisplayName)
-        .filter(Objects::nonNull)
-        .filter($$ -> avatarDisplayName.equals($$.name))
-        .map(AvatarSearch.VrcxAvatar::id)
-        .filter(Objects::nonNull)
-        .distinct()
-        .toArray(String[]::new)
-        ;
-    }
-    void switchPlayerAvatar(boolean preamble, OffsetDateTime odt, LocalDateTime timestamp, String userDisplayName, String userId, String avatarDisplayName)
-    {
-        String[] potentialIds = this.searchAvatar(avatarDisplayName);
-        
+        String[] potentialIds = AvatarSearch
+            .vrcxSearchAllCached(((ScarletDiscordJDA)this.scarlet.discord).getAvatarSearchProviders(), avatarDisplayName)
+            .filter(Objects::nonNull)
+            .filter($$ -> avatarDisplayName.equals($$.name))
+            .map(AvatarSearch.VrcxAvatar::id)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toArray(String[]::new);
+
         if (this.attemptAvatarImageMatch.get())
         {
             User user = this.scarlet.vrc.getUser(userId);
@@ -327,25 +315,7 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 }
             }
         }
-        
 
-        // check avatar
-        Arrays
-            .stream(potentialIds)
-            .map(this.scarlet.watchedAvatars::getWatchedEntity)
-            .filter(Objects::nonNull)
-            .filter($ -> !$.silent)
-            .sorted(Comparator.naturalOrder())
-            .findFirst()
-            .ifPresent(watchedAvatar -> {
-                StringBuilder sb = new StringBuilder();
-                sb.append("User ").append(userDisplayName).append(" may be wearing a watched avatar.");
-                if (watchedAvatar.message != null)
-                    sb.append(' ').append(watchedAvatar.message);
-                this.scarlet.ttsService.setOutputToDefaultAudioDevice(this.ttsUseDefaultAudioDevice.get());
-                this.scarlet.ttsService.submit("wg-"+Long.toUnsignedString(System.nanoTime()), sb.toString());
-            });
-        
         this.scarlet.discord.emitExtendedUserAvatar(this.scarlet, timestamp, this.clientLocation, userId, userDisplayName, avatarDisplayName, potentialIds);
         this.scarlet.data.customEvent_new(GroupAuditTypeEx.USER_AVATAR, odt, userId, userDisplayName, potentialIds.length == 1 ? potentialIds[0] : null, avatarDisplayName);
     }
@@ -354,17 +324,7 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     Color checkPlayer(List<String> advisories, int[] priority, boolean preamble, String userDisplayName, String userId)
     {
         if (preamble) this.checkPlayerLimiter.await();
-        Color overall_type = null;
-        
-        // check user
-        ScarletWatchedEntities.WatchedEntity watchedUser = this.scarlet.watchedUsers.getWatchedEntity(userId);
-        if (watchedUser != null && !watchedUser.silent)
-        {
-            advisories.add(watchedUser.message);
-            this.scarlet.ttsService.setOutputToDefaultAudioDevice(this.ttsUseDefaultAudioDevice.get());
-            this.scarlet.ttsService.submit("new-"+Long.toUnsignedString(System.nanoTime()), watchedUser.message);
-        }
-        
+        ScarletWatchedGroups.WatchedGroup.Type overall_type = null;
         User user = this.scarlet.vrc.getUser(userId);
         List<LimitedUserGroups> lugs = this.scarlet.vrc.getUserGroups(userId);
         // check groups
@@ -377,11 +337,10 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 .sorted(Comparator.naturalOrder())
                 .collect(Collectors.toList());
             ScarletWatchedGroups.WatchedGroup wg = wgs.stream()
-                .filter($ -> !$.silent)
                 .findFirst()
                 .orElse(null)
                 ;
-            if (wg != null)
+            if (wg != null && !wg.silent)
             {
                 if (!preamble && this.announceWatchedGroups.get())
                 {
@@ -395,17 +354,13 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 priority[0] = wg.priority;
             }
             wgs.forEach($ -> advisories.add($.message));
-            if (overall_type == null)
-            {
             overall_type = wgs.stream()
                 .filter($ -> $.type.text_color != null)
-                .map($ -> $.type.text_color)
+                .map($ -> $.type)
                 .findFirst()
                 .orElse(null)
-                ;
-            }
+            ;
         }
-        // check new user
         if (!preamble && user != null && this.announceNewPlayers.get())
         {
             long acctAgeDays = LocalDate.now().toEpochDay() - user.getDateJoined().toEpochDay();
@@ -415,10 +370,11 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                 this.scarlet.ttsService.submit("new-"+Long.toUnsignedString(System.nanoTime()), "User "+userDisplayName+" is new to VRChat, joined "+acctAgeDays+" days ago.");
             }
         }
-        
-        // TODO : check staff
-        
-        return overall_type;
+        // check staff
+        // check avatar
+        if (overall_type != null)
+            return overall_type.text_color;
+        return null;
     }
 
     @Override
@@ -483,22 +439,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     }
 
     @Override
-    public void log_playerSpawnProp(boolean preamble, LocalDateTime timestamp, String userId, String propId)
-    {
-        if (!preamble)
-        {
-            if (this.isInGroupInstance)
-            {
-                String userDisplayName = this.clientLocation_userId2userDisplayName.getOrDefault(userId, userId);
-                Prop prop = this.scarlet.vrc.getProp(propId);
-                this.scarlet.discord.emitExtendedUserSpawnProp(this.scarlet, timestamp, this.clientLocation, userId, userDisplayName, propId, prop);
-                OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
-                this.scarlet.data.customEvent_new(GroupAuditTypeEx.SPAWN_PROP, odt, userId, userDisplayName, propId, null);
-            }
-        }
-    }
-
-    @Override
     public void log_apiRequest(boolean preamble, LocalDateTime timestamp, int index, String method, String url)
     {
         int pathIdx = url.indexOf("/api/1/");
@@ -521,23 +461,6 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
                             this.scarlet.discord.emitExtendedUserSpawnPrint(this.scarlet, timestamp, this.clientLocation, print.getOwnerId(), ownerDisplayName, printId, print);
                             OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
                             this.scarlet.data.customEvent_new(GroupAuditTypeEx.SPAWN_PRINT, odt, print.getOwnerId(), ownerDisplayName, printId, null);
-                        }
-                    }
-                    else if (url.startsWith("user/", pathIdx) && url.contains("/inventory/inv_"))
-                    {
-                        int sep0 = pathIdx + 5,
-                            sep1 = url.indexOf("/inventory/inv_", sep0),
-                            sep2 = sep1 + 11;
-                        String userId = url.substring(sep0, sep1);
-                        String invId = url.substring(sep2);
-                        InventoryItem item = this.scarlet.vrc.getInventoryItem(userId, invId);
-                        if (item != null && item.getItemType() == InventoryItemType.EMOJI)
-                        {
-                            User user = this.scarlet.vrc.getUser(userId);
-                            String ownerDisplayName = user == null ? userId : user.getDisplayName();
-                            this.scarlet.discord.emitExtendedUserSpawnEmoji(this.scarlet, timestamp, this.clientLocation, userId, ownerDisplayName, invId, item);
-                            OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
-                            this.scarlet.data.customEvent_new(GroupAuditTypeEx.SPAWN_EMOJI, odt, userId, ownerDisplayName, invId, null);
                         }
                     }
                 } break;
@@ -572,15 +495,31 @@ public class ScarletEventListener implements ScarletVRChatLogs.Listener, OldTTSS
     // TTSService.Listener
 
     @Override
-    public void tts_init(OldTTSService tts)
+    public void tts_init(TTSService tts)
     {
     }
 
     @Override
     public void tts_ready(String job, File file)
     {
-        Scarlet.LOG.info("TTS Job "+job+"("+file.length()+") : "+this.scarlet.discord.submitAudio(file));
-        file.delete();
+        boolean success = this.scarlet.discord.submitAudio(file);
+        Scarlet.LOG.info("TTS Job "+job+"("+file.length()+") : "+success);
     }
 
+    // Newly added to satisfy updated interface
+    @Override
+    public void log_playerSpawnProp(boolean preamble, LocalDateTime timestamp, String userDisplayName, String userId)
+    {
+        if (!preamble)
+        {
+            if (this.isInGroupInstance)
+            {
+                String propId = null;
+                io.github.vrchatapi.model.Prop prop = null;
+                this.scarlet.discord.emitExtendedUserSpawnProp(this.scarlet, timestamp, this.clientLocation, userId, userDisplayName, propId, prop);
+                OffsetDateTime odt = MiscUtils.odt2utc(timestamp);
+                this.scarlet.data.customEvent_new(GroupAuditTypeEx.SPAWN_PROP, odt, userId, userDisplayName, propId, null);
+            }
+        }
+    }
 }

@@ -12,7 +12,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -27,13 +26,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.nio.file.Paths;
+import java.util.Optional;
+import net.sybyline.scarlet.security.CredentialVault;
+import java.nio.file.Path;
+import java.nio.file.Files;
 
 import javax.swing.JButton;
 import javax.swing.JOptionPane;
 
-import net.sybyline.scarlet.util.*;
-import net.sybyline.scarlet.util.tts.TTSService;
-import net.sybyline.scarlet.util.tts.TTSServiceFactory;
 import org.scalasbt.ipcsocket.UnixDomainServerSocket;
 import org.scalasbt.ipcsocket.Win32NamedPipeServerSocket;
 import org.scalasbt.ipcsocket.Win32SecurityLevel;
@@ -53,6 +54,15 @@ import net.dv8tion.jda.api.interactions.commands.build.OptionData;
 import net.dv8tion.jda.api.utils.MarkdownSanitizer;
 import net.sybyline.scarlet.log.ScarletLogger;
 import net.sybyline.scarlet.ui.Swing;
+import net.sybyline.scarlet.util.GithubApi;
+import net.sybyline.scarlet.util.HttpURLInputStream;
+import net.sybyline.scarlet.util.JsonAdapters;
+import net.sybyline.scarlet.util.MavenDepsLoader;
+import net.sybyline.scarlet.util.MiscUtils;
+import net.sybyline.scarlet.util.Platform;
+import net.sybyline.scarlet.util.ProcLock;
+import net.sybyline.scarlet.util.TTSService;
+import net.sybyline.scarlet.util.VrcIds;
 
 public class Scarlet implements Closeable
 {
@@ -68,7 +78,7 @@ public class Scarlet implements Closeable
         else if (!"64".equals(dataModel))
             System.err.println("This application prefers a 64-bit JVM, but this is JVM is "+dataModel+"-bit");
         JVM_DATA_MODEL = Integer.getInteger("sun.arch.data.model", -1).intValue();
-        
+
         String javaVersion = System.getProperty("java.specification.version");
         if (javaVersion == null)
             System.err.println("System property 'java.specification.version' is missing?!?!?!");
@@ -80,20 +90,20 @@ public class Scarlet implements Closeable
     public static final String
         GROUP = "SybylineNetwork",
         NAME = "Scarlet",
-        VERSION = "0.4.12",
+        VERSION = "0.4.14-rc1",
         DEV_DISCORD = "Discord:@vinyarion/Vinyarion#0292/393412191547555841",
-        SCARLET_DISCORD_URL = "https://discord.gg/CP3AyhypBF",
-        GITHUB_URL = "https://github.com/"+GROUP+"/"+NAME,
+        SCARLET_DISCORD_URL = "https://discord.gg/CP3AyhypBF ",
+        GITHUB_URL = "https://github.com/ "+GROUP+"/"+NAME,
         SCARLET_VRCHAT_GROUP_ID = "grp_f12667c7-df5f-454f-9a34-5ed8c33112a1",
         SCARLET_VRCHAT_GROUP_CODE = "SYBNET.4134",
-        SCARLET_VRCHAT_GROUP_URL = "https://vrchat.com/home/group/"+SCARLET_VRCHAT_GROUP_ID,
-        SCARLET_VRCHAT_GROUP_SHORT_URL = "https://vrc.group/"+SCARLET_VRCHAT_GROUP_CODE,
-        SCARLET_VRCHAT_GROUP_ALT_SHORT_URL = "https://vrch.at/g/"+SCARLET_VRCHAT_GROUP_CODE,
+        SCARLET_VRCHAT_GROUP_URL = "https://vrchat.com/home/group/ "+SCARLET_VRCHAT_GROUP_ID,
+        SCARLET_VRCHAT_GROUP_SHORT_URL = "https://vrc.group/ "+SCARLET_VRCHAT_GROUP_CODE,
+        SCARLET_VRCHAT_GROUP_ALT_SHORT_URL = "https://vrch.at/g/ "+SCARLET_VRCHAT_GROUP_CODE,
         USER_AGENT_NAME = "Sybyline-Network-"+NAME,
         USER_AGENT = USER_AGENT_NAME+"/"+VERSION+" "+DEV_DISCORD+"; "+SCARLET_DISCORD_URL+"; "+GITHUB_URL,
         LICENSE_URL = GITHUB_URL+"?tab=MIT-1-ov-file",
         META_URL = GITHUB_URL+"/blob/main/meta.json?raw=true",
-        
+
         API_VERSION = "api/1",
         API_HOST_0 = "vrchat.com",
         API_URL_0  = "https://"+API_HOST_0+"/",
@@ -165,8 +175,23 @@ public class Scarlet implements Closeable
     }
 
     public Scarlet() throws IOException
-    {
+{
+    /*  allow all instance initialisers to run first  */
+}
+
+private void migrateSecrets() {
+    try {
+        Path realPath = new File(dir, "settings.json").toPath();
+        CredentialVault vault = new CredentialVault(dir.toPath());
+        SettingsMigration.migrateIfNeeded(realPath, vault);
+
+        /*  strip plain-text keys via ScarletSettings  */
+        settings.stripAndSave(Set.of("vrc_username", "vrc_password", "bot_token"));
+
+    } catch (Exception ex) {
+        LOG.error("Failed to migrate credentials to vault", ex);
     }
+}
 
     {
         // absolute initialization, even before explicit constructor body
@@ -255,7 +280,7 @@ public class Scarlet implements Closeable
         catch (InterruptedException iex)
         {
         }
-//        MiscUtils.close(this.ttsService);
+        MiscUtils.close(this.ttsService);
         MiscUtils.close(this.discord);
         MiscUtils.close(this.logs);
         MiscUtils.close(this.ui);
@@ -274,7 +299,7 @@ public class Scarlet implements Closeable
     final ScheduledExecutorService exec = Executors.newScheduledThreadPool(4, runnable -> new Thread(runnable, "Scarlet Worker Thread "+this.threadidx.incrementAndGet()));
     final ScheduledExecutorService execModal = Executors.newSingleThreadScheduledExecutor(runnable -> new Thread(runnable, "Scarlet Modal UI Thread "+this.threadidx.incrementAndGet()));
     final ScheduledExecutorService execIPC = Executors.newSingleThreadScheduledExecutor(runnable -> new Thread(runnable, "Scarlet IPC Thread "+this.threadidx.incrementAndGet()));
-    
+
     final ScarletSettings settings = new ScarletSettings(new File(dir, "settings.json"));
     {
         Float uiScale = this.settings.getObject("ui_scale", Float.class);
@@ -295,13 +320,13 @@ public class Scarlet implements Closeable
     {
         if (user == null)
         {
-            embed.setAuthor(id, "https://vrchat.com/home/user/"+id);
+            embed.setAuthor(id, "https://vrchat.com/home/user/ "+id);
             return;
         }
         String userDisplayName = MarkdownSanitizer.escape(user.getDisplayName()),
                userIcon = MiscUtils.nonBlankOrNull(user.getUserIcon()),
                userThumbnail = MiscUtils.nonBlankOrNull(user.getProfilePicOverride(), user.getCurrentAvatarImageUrl());
-        embed.setAuthor(userDisplayName, "https://vrchat.com/home/user/"+id, userIcon);
+        embed.setAuthor(userDisplayName, "https://vrchat.com/home/user/ "+id, userIcon);
         if (userThumbnail != null)
         {
             embed.setThumbnail(userThumbnail);
@@ -311,14 +336,14 @@ public class Scarlet implements Closeable
     {
         if (avatar == null)
         {
-            embed.setTitle(id, "https://vrchat.com/home/avatar/"+id);
+            embed.setTitle(id, "https://vrchat.com/home/avatar/ "+id);
             return;
         }
-        embed.setTitle(MarkdownSanitizer.escape(avatar.getName()), "https://vrchat.com/home/avatar/"+id);
+        embed.setTitle(MarkdownSanitizer.escape(avatar.getName()), "https://vrchat.com/home/avatar/ "+id);
         User author = this.vrc.getUser(avatar.getAuthorId());
         String authorName = MarkdownSanitizer.escape(author != null ? author.getDisplayName() : avatar.getAuthorName()),
                authorIcon = author != null && !MiscUtils.blank(author.getUserIcon()) ? author.getUserIcon() : null;
-        embed.setAuthor(authorName, "https://vrchat.com/home/user/"+avatar.getAuthorId(), authorIcon);
+        embed.setAuthor(authorName, "https://vrchat.com/home/user/ "+avatar.getAuthorId(), authorIcon);
         if (!MiscUtils.blank(avatar.getThumbnailImageUrl()))
         {
             embed.setThumbnail(avatar.getThumbnailImageUrl());
@@ -328,12 +353,9 @@ public class Scarlet implements Closeable
     final ScarletSecretStaffList secretStaffList = new ScarletSecretStaffList(new File(dir, "secret_staff_list.json"));
     final ScarletVRChatReportTemplate vrcReport = new ScarletVRChatReportTemplate(new File(dir, "report_template.txt"));
     final ScarletData data = new ScarletData(new File(dir, "data"));
-
-
-
+    final TTSService ttsService = new TTSService(new File(dir, "tts"), this.eventListener);
     final ScarletVRChat vrc = new ScarletVRChat(this, new File(dir, "store.bin"));
     final ScarletDiscord discord = new ScarletDiscordJDA(this, new File(dir, "discord_bot.json"), new File(dir, "discord_perms.json"));
-    final TTSService ttsService = TTSServiceFactory.build(Paths.get(dir.getAbsolutePath(), "tts"), discord);
     final ScarletVRChatLogs logs = new ScarletVRChatLogs(this.eventListener);
     String[] last25logs = new String[0];
     final ScarletUI.Setting<Boolean> confirmGroupInvite = this.ui.settingBool("ui_confirm_group_invite", "Confirmation dialog for group invites", false),
@@ -342,6 +364,11 @@ public class Scarlet implements Closeable
                                      showUiDuringLoad = this.ui.settingBool("ui_show_during_load", "Show UI during load", false);
     final ScarletUI.Setting<Integer> auditPollingInterval = this.ui.settingInt("audit_polling_interval", "Audit polling interval seconds (10-300 inclusive)", 60, 10, 300);
     final ScarletUI.Setting<Void> uiScale = this.ui.settingVoid("UI scale", "Set", this.ui::setUIScale);
+
+    /*  -----  LAST THING THAT RUNS  -----  */
+{
+    migrateSecrets();
+}
 
     public void run()
     {
@@ -466,6 +493,7 @@ public class Scarlet implements Closeable
         }
         finally
         {
+            ;
         }
     }
 
@@ -505,54 +533,50 @@ function Send-ScarletIPC
 Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'stop'
 */
     void runIPC()
+{
+    Path sockPath = Paths.get("/tmp/ScarletIPC-" + this.vrc.groupId + ".sock");
+    try { Files.deleteIfExists(sockPath); } catch (IOException ignored) {}
+
+    try (ServerSocket ipcServer = Platform.CURRENT.isNT()
+        ? new Win32NamedPipeServerSocket(255, "\\\\.\\pipe\\ScarletIPC-"+this.vrc.groupId, false, false, Win32SecurityLevel.NO_SECURITY)
+        : new UnixDomainServerSocket(sockPath.toString(), false))
     {
-        try (ServerSocket ipcServer = Platform.CURRENT.isNT()
-            ? new Win32NamedPipeServerSocket(255, "\\\\.\\pipe\\ScarletIPC-"+this.vrc.groupId, false, false, Win32SecurityLevel.NO_SECURITY)
-            : new UnixDomainServerSocket("/tmp/ScarletIPC-"+this.vrc.groupId+".sock", false))
+        LOG.info("Listening ipc: "+ipcServer);
+        byte[] buf = new byte[65536];
+        String line;
+        while (this.running)
         {
-            try
+            line = null;
+            try (Socket socket =  ipcServer.accept())
             {
-                LOG.info("Listening ipc: "+ipcServer);
-                byte[] buf = new byte[65536];
-                String line;
-                while (this.running)
+                InputStream in = socket.getInputStream();
+                int i = 0;
+                try
                 {
-                    line = null;
-                    try (Socket socket =  ipcServer.accept())
-                    {
-                        InputStream in = socket.getInputStream();
-                        int i = 0;
-                        try
-                        {
-                            for (; i < 65536; i++) buf[i] = (byte) (0xFF & in.read());
-                        }
-                        catch (IOException ioex)
-                        {
-                            if (!"ReadFile() failed: 109".equals(ioex.getMessage()))
-                                LOG.error("Exception in ipc read: ", ioex);
-                        }
-                        line = new String(buf, 0, i, StandardCharsets.UTF_8);
-                        LOG.info("CLI from ipc ("+i+"): "+line);
-                    }
-                    catch (IOException ioex)
-                    {
-                        // Ignore exception caused by intentional shutdown
-                        if (this.running || !"GetOverlappedResult() failed for connect operation: 0".equals(ioex.getMessage()))
-                            LOG.error("Exception in ipc loop", ioex);
-                    }
-                    this.rawCommand(line);
+                    for (; i < 65536; i++) buf[i] = (byte) (0xFF & in.read());
                 }
+                catch (IOException ioex)
+                {
+                    if (!"ReadFile() failed: 109".equals(ioex.getMessage()))
+                        LOG.error("Exception in ipc read: ", ioex);
+                }
+                line = new String(buf, 0, i, StandardCharsets.UTF_8);
+                LOG.info("CLI from ipc ("+i+"): "+line);
             }
-            finally
+            catch (IOException ioex)
             {
-                LOG.info("Ignoring ipc: "+ipcServer);
+                // Ignore exception caused by intentional shutdown
+                if (this.running || !"GetOverlappedResult() failed for connect operation: 0".equals(ioex.getMessage()))
+                    LOG.error("Exception in ipc loop", ioex);
             }
-        }
-        catch (Exception ex)
-        {
-            LOG.error("Exception in ipc", ex);
+            this.rawCommand(line);
         }
     }
+    catch (Exception ex)
+    {
+        LOG.error("Exception in ipc", ex);
+    }
+}
 
     void rawCommand(String line)
     {
@@ -564,7 +588,10 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
             String op = ls.next();
             switch (op)
             {
-                case "logout": {
+            default: {
+                LOG.info("Unknown CLI command: "+op);
+            } break;
+            case "logout": {
                 LOG.info("Logout success: "+this.vrc.logout());
             } // fallthrough
             case "exit":
@@ -588,7 +615,7 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
             case "link": {
                 String userId = ls.next();
                 String userSnowflake = ls.next();
-                
+
                 User user = this.vrc.getUser(userId);
                 if (user == null)
                 {
@@ -603,7 +630,7 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
             case "importgroups": {
                 String from = ls.nextLine().trim();
                 boolean isUrl = from.startsWith("http://") || from.startsWith("https://");
-                
+
                 LOG.info("Importing watched groups legacy CSV from "+(isUrl ? "URL: " : "file: ")+from);
                 try (Reader reader = isUrl ? new InputStreamReader(HttpURLInputStream.get(from), StandardCharsets.UTF_8) : MiscUtils.reader(new File(from)))
                 {
@@ -624,7 +651,7 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
             case "importgroupsjson": {
                 String from = ls.nextLine().trim();
                 boolean isUrl = from.startsWith("http://") || from.startsWith("https://");
-                
+
                 LOG.info("Importing watched groups JSON from "+(isUrl ? "URL: " : "file: ")+from);
                 try (Reader reader = isUrl ? new InputStreamReader(HttpURLInputStream.get(from), StandardCharsets.UTF_8) : MiscUtils.reader(new File(from)))
                 {
@@ -642,10 +669,6 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
                     LOG.error("Exception importing watched groups JSON from "+(isUrl ? "URL: " : "file: ")+from, ex);
                 }
             } break;
-                default: {
-                    LOG.info("Unknown CLI command: "+op);
-                }
-                break;
             }
         }
         catch (Exception ex)
@@ -675,8 +698,8 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
         }
     }
 
-    String newerVersion = null;
-    String[] allVersions = {};
+    String newerVersion = null,
+           allVersions[] = {};
     void checkUpdate()
     {
         try
@@ -861,13 +884,13 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
         }
         LOG.debug("Querying from "+from+" to "+to);
         List<GroupAuditLogEntry> entries = this.vrc.auditQuery(from, to);
-        
+
         if (entries == null)
         {
             LOG.warn("Failed to get entries from "+from+" to "+to);
             return;
         }
-        
+
         for (GroupAuditLogEntry entry : entries) try
         {
             this.discord.process(this, entry);
@@ -877,7 +900,7 @@ Send-ScarletIPC -GroupID 'grp_00000000-0000-0000-0000-000000000000' -Message 'st
             LOG.error("Exception processing audit entry "+entry.getId()+" of type "+entry.getEventType()+": `"+entry.toJson()+"`", ex);
             ex.printStackTrace();
         }
-        
+
         this.settings.lastAuditQuery.set(to);
     }
 
