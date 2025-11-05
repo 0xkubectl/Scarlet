@@ -63,6 +63,8 @@
     </repository>
   </repositories>
   <properties>
+    <vrchatapi.version>1.20.4</vrchatapi.version>
+    <JDA.version>6.1.0</JDA.version>
     <selenium.version>4.31.0</selenium.version>
     <nanohttpd.version>2.3.1</nanohttpd.version>
     <JDA.version>6.1.0</JDA.version>
