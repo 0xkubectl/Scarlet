@@ -1,6 +1,7 @@
 package net.sybyline.scarlet.util.tts;
 
 import net.sybyline.scarlet.ScarletDiscord;
+import net.sybyline.scarlet.util.tts.discord.DiscordAudioSink;
 import org.apache.commons.lang3.SystemUtils;
 
 import java.io.IOException;

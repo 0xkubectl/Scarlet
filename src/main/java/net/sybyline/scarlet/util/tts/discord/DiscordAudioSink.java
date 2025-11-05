@@ -1,6 +1,7 @@
-package net.sybyline.scarlet.util.tts;
+package net.sybyline.scarlet.util.tts.discord;
 
 import net.sybyline.scarlet.ScarletDiscord;
+import net.sybyline.scarlet.util.tts.AudioSink;
 
 import java.nio.file.Path;
 
